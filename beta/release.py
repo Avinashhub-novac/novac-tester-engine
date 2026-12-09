@@ -14,7 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 
-RELEASE = "1.8.7"
+RELEASE = "1.8.8"
 MODEL = "claude-opus-5-5"
 
 # Exact versions the release was built and tested with.
@@ -29,6 +29,13 @@ FROZEN_TOOLS = {
     "openpyxl": "3.1.5",
     "python-docx": "1.2.0",
     "python-pptx": "1.0.2",
+}
+
+# The cloud tester's machine is updated by its provider from time to time. Versions tested to give the same results
+# as the frozen ones are accepted too (the versions actually used are printed on every report).
+ACCEPTED_TOOLS = {
+    "chromium": {"153.0.8010.12", "158.0.8127.88"},
+    "pillow": {"12.3.0", "13.0.0", "13.0.0.post1"},
 }
 
 
@@ -121,7 +128,7 @@ def check(engine_dir: Path, manifest: dict | None = None):
         if k == "chromium" and "chrome" in tools:
             continue   # Google Chrome is used on this machine instead (its version is shown on every report)
         got = tools.get(k, "missing")
-        if got != want:
+        if got != want and got not in ACCEPTED_TOOLS.get(k, ()):
             problems.append(f"{k} is {got}, the frozen release uses {want}")
     if manifest:
         if manifest.get("release") != RELEASE:
@@ -139,7 +146,10 @@ def check(engine_dir: Path, manifest: dict | None = None):
 def stamp():
     """What every report shows about how it was made."""
     name, ver = browser()
-    tools = {k: v for k, v in FROZEN_TOOLS.items() if not (k == "chromium" and name == "chrome")}
+    real = tool_versions()   # the versions really used for this report
+    if name == "chromium":
+        ver = real.get("chromium") or ver
+    tools = {k: real.get(k, v) for k, v in FROZEN_TOOLS.items() if not (k == "chromium" and name == "chrome")}
     if name == "chrome":
         tools["chrome"] = ver
     return {"release": RELEASE, "model": MODEL, "tools": tools, "browser": f"{'Google Chrome' if name == 'chrome' else 'Chromium'} {ver}"}

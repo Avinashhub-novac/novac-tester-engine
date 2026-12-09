@@ -2739,7 +2739,7 @@ h2{{font-size:14px;margin:18px 0 0}}</style>
                 b = b.resize(a.size)
             a, b = a.resize((a.width // 4, a.height // 4)), b.resize((a.width // 4, a.height // 4))
             diff = ImageChops.difference(a, b).point(lambda v: 255 if v > 24 else 0)
-            share = sum(1 for v in diff.getdata() if v) / (diff.width * diff.height)
+            share = (diff.width * diff.height - diff.histogram()[0]) / (diff.width * diff.height)
             return share >= min_share
         except Exception:
             return False

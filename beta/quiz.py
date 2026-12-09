@@ -131,7 +131,7 @@ class QuizMixin:
             pad = 30 * k
             crop = (max(0, int(x - pad)), max(0, int(y - 6 * k)), min(a.width, int(x + w + pad)), min(a.height, int(y + h + 6 * k)))
             d = ImageChops.difference(a.crop(crop), b.crop(crop)).point(lambda v: 255 if v > 30 else 0)
-            return sum(1 for v in d.getdata() if v) > 0.01 * d.width * d.height
+            return (d.width * d.height - d.histogram()[0]) > 0.01 * d.width * d.height
         except Exception:
             return False
 
@@ -187,7 +187,7 @@ class QuizMixin:
             a = Image.open(BytesIO(before_png)).convert("L")
             b = Image.open(BytesIO(page.screenshot())).convert("L")
             d = ImageChops.difference(a, b).point(lambda v: 255 if v > 30 else 0)
-            return sum(1 for v in d.getdata() if v) < 0.003 * d.width * d.height
+            return (d.width * d.height - d.histogram()[0]) < 0.003 * d.width * d.height
         except Exception:
             return True
 
