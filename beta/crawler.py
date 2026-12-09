@@ -863,11 +863,26 @@ class Crawler(QuizMixin):
             if slide and (slide.id in self.quiz_ids or slide.is_quiz):
                 # a question: answer it and go on like a learner (the assessment pass tests every option)
                 new = self.answer_question(page, sid, 0)
-                if new and new != sid:
+                if new and new != sid and not new.startswith("unknown") and not self._earlier(new, sid):
                     carry = new
                     self.col.ran("navigation")
                     prev_sid = sid
                     continue
+                st_q = self.state(page)
+                off = self.identify(st_q) != sid
+                locked = (st_q["nextExists"] and st_q["nextDisabled"]) or (not st_q["nextExists"] and not self.slide_nav(page, slide, "forward"))
+                if off or locked:
+                    # the tester could not answer it: never open the menu or click around to get past a question –
+                    # record it and open the next screen directly, so the rest of the course is still tested
+                    if self.identify(st_q) != sid:
+                        self.goto_slide(page, sid)
+                    rec["note"] = ("The tester could not answer this question, so the next screen was opened directly "
+                                   "to carry on (see the Assessment tab)")
+                    self.kc_nav.setdefault(sid, {})["unanswered"] = True
+                    self.log(f"{self.label(sid)}: question could not be answered; opening the next screen directly")
+                    if self._jump_on(page, sid, slide, None, None):
+                        prev_sid = sid
+                        continue
             if slide and slide.id in self.results_ids:
                 # the results screen: after a failed attempt it may offer only Retry, which is not a way forward
                 st_r = self.state(page)
@@ -1482,7 +1497,24 @@ h2{{font-size:14px;margin:18px 0 0}}</style>
                     c = {"x": b[0] + b[2] / 2, "y": b[1] + b[3] / 2}
                     if not any(inside(c, nb) for nb in nav_boxes) and not any(abs(c["x"] - o["x"]) < 8 and abs(c["y"] - o["y"]) < 8 for o in objs):
                         objs.append(self._as_obj(co["label"] or "", b))
+        try:   # the player's title bar and side bars (Menu, Resources…) are never the screen's own items
+            fr = page.evaluate(self.SLIDE_FRAME_JS)
+        except Exception:
+            fr = None
+        if fr:
+            objs = [o for o in objs if fr[0] - 2 <= o["x"] <= fr[0] + fr[2] + 2 and fr[1] - 2 <= o["y"] <= fr[1] + fr[3] + 2]
         return [o for o in objs if not re.match(r"^\s*(menu|help|notes|close|exit|resources|glossary)\b", o.get("label") or "", re.I)]
+
+    # the slide's own area (the player's title bar, menu and side bars lie outside it)
+    SLIDE_FRAME_JS = r"""
+    () => { const s = document.querySelector('.window-slide, .primary-slide, #slide, .slide');
+            if (!s) return null; const r = s.getBoundingClientRect();
+            return r.width > 100 && r.height > 100 ? [r.x, r.y, r.width, r.height] : null; }"""
+
+    def _earlier(self, a, b):
+        """Screen a comes before screen b in the course."""
+        ids = self.course.ids()
+        return a in ids and b in ids and ids.index(a) < ids.index(b)
 
     def _unstick(self, page, sid, slide, retry):
         """The way forward did nothing. A learner may first have to click the screen's tabs, hotspots or answers,
@@ -1516,6 +1548,13 @@ h2{{font-size:14px;margin:18px 0 0}}</style>
                 new_layers = self._open_layers(page, slide) - lay0
                 if self._moved(before, self._sig(st)) or new_layers:
                     got = self.identify(self.settle(page, 300))
+                    if got != sid and not got.startswith("unknown") and self._earlier(got, sid):
+                        # the item took the learner back (a menu or home link): not a way forward – come back
+                        self.log(f"{self.label(sid)}: an item opens an earlier screen ({self.label(got)}); back to this screen")
+                        if self.goto_slide(page, sid) != sid:
+                            self._clicked_n = total
+                            return got
+                        continue
                     if got != sid and not got.startswith("unknown"):
                         self._clicked_n = total
                         return got   # that item was itself a way forward

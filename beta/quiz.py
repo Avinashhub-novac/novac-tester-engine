@@ -82,6 +82,22 @@ def _near(a, b):
     return any(l[:i] + l[i + 1:] == s for i in range(len(l)))
 
 
+# Spots around an answer's box (above, below, inside) where the course shows a hand cursor: the card a learner clicks.
+POINTER_NEAR_JS = r"""
+(b) => {
+  const [x, y, w, h] = b, out = [];
+  const cx = x + w / 2, cy = y + h / 2;
+  const tries = [[cx, cy], [x + w * 0.8, cy], [cx, y - h * 0.4], [cx, y + h * 1.4], [cx, y - h * 0.9], [cx, y + h * 1.9]];
+  for (const [px, py] of tries) {
+    if (px < 0 || py < 0 || px > innerWidth || py > innerHeight) continue;
+    const el = document.elementFromPoint(px, py);
+    if (el && getComputedStyle(el).cursor === 'pointer') out.push([px, py]);
+  }
+  return out.slice(0, 3);
+}
+"""
+
+
 class QuizMixin:
     """Mixed into the Crawler."""
 
@@ -146,14 +162,46 @@ class QuizMixin:
         except Exception:
             before = None
         b = o["box"]
-        page.mouse.click(b[0] + min(b[2] / 2, 24), b[1] + b[3] / 2)
-        page.wait_for_timeout(500)
-        now = self._options(page)
-        same = min(now, key=lambda p: abs(p["box"][1] - b[1]) + abs(p["box"][0] - b[0])) if now else None
-        ok = bool(same and same.get("checked"))
-        if not ok and before is not None:
-            ok = self._region_changed(before, page, b)
+        # click like a learner: the drawn answer card first, then the option's own box (left edge, centre)
+        spots = []
+        v = o.get("vis")
+        if v:
+            spots.append((v[0] + v[2] / 2, v[1] + v[3] / 2))
+        spots += [(b[0] + min(b[2] / 2, 24), b[1] + b[3] / 2), (b[0] + b[2] / 2, b[1] + b[3] / 2)]
+        if o.get("label"):
+            t = self._text_spot(page, o["label"])
+            if t:
+                spots.append(t)
+        try:   # the card the course draws next to the box: the nearest spot that shows a hand cursor
+            spots += page.evaluate(POINTER_NEAR_JS, b) or []
+        except Exception:
+            pass
+        ok, tried = False, set()
+        for x, y in spots:
+            k = (round(x / 8), round(y / 8))
+            if k in tried:
+                continue
+            tried.add(k)
+            page.mouse.click(x, y)
+            page.wait_for_timeout(500)
+            now = self._options(page)
+            same = min(now, key=lambda p: abs(p["box"][1] - b[1]) + abs(p["box"][0] - b[0])) if now else None
+            ok = bool(same and same.get("checked"))
+            if not ok and before is not None:
+                ok = self._region_changed(before, page, v or b) or (v is not None and self._region_changed(before, page, b))
+            if ok:
+                break
         return o, ok
+
+    def _text_spot(self, page, label):
+        """The centre of the answer's words as drawn on the slide."""
+        if not label or re.match(r"^option\s*\d+$", label, re.I):
+            return None
+        try:
+            b = self._named_box(page, [label[:60]])
+            return (b[0] + b[2] / 2, b[1] + b[3] / 2) if b else None
+        except Exception:
+            return None
 
     def submit_answer(self, page):
         """Presses Submit and reads the feedback. Returns 'Correct', 'Incorrect', 'Answer required' or 'No feedback'."""
@@ -785,10 +833,22 @@ class QuizMixin:
                      "the right answer could not be found from the feedback for " + ", ".join(no_key[:4]) + (" …" if len(no_key) > 4 else ""))
         can_wrong = (not no_wrong, "a wrong option could not be found for " + ", ".join(no_wrong[:4]) + (" …" if len(no_wrong) > 4 else ""))
         pm = A["pass_mark"] if A["pass_mark"] is not None else A["rules"].get("pass_mark")
-        self.strict_plan(A, quiz, results,
-                         lambda pct, run_no, retry_box=None: self._attempt(page, quiz, pct, keys, nopt, page_ready=bool(retry_box),
+        gq, g_asked = quiz, asked
+        if not results:
+            # no results screen: the assessment is the last block of questions (knowledge checks between the
+            # topics are not part of it); each score is then judged from what the course sends to the LMS
+            gq = self._last_block(quiz)
+            g_asked = self.course.asked(gq) if hasattr(self.course, "asked") else len(gq)
+            A["no_results_screen"] = True
+            A["graded_ids"] = [q.id for q in gq]
+            no_key = [q.label for q in gq if not keys.get(q.id) and not self._data_key(q)]
+            no_wrong = [q.label for q in gq if not nopt.get(q.id, 0) > len(keys.get(q.id) or self._data_key(q))]
+            can_right = (not no_key, "the right answer could not be found from the feedback for " + ", ".join(no_key[:4]))
+            can_wrong = (not no_wrong, "a wrong option could not be found for " + ", ".join(no_wrong[:4]))
+        self.strict_plan(A, gq, results,
+                         lambda pct, run_no, retry_box=None: self._attempt(page, gq, pct, keys, nopt, page_ready=bool(retry_box),
                                                                          retry_box=retry_box),
-                         pm, asked, can_right=can_right, can_wrong=can_wrong)
+                         pm, g_asked, can_right=can_right, can_wrong=can_wrong)
         # 4. the rules screen against the course
         n_rules = A["rules"].get("questions")
         n_asked = self.course.asked(quiz) if hasattr(self.course, "asked") else len(quiz)
@@ -806,6 +866,24 @@ class QuizMixin:
                          fix="Use the same pass mark on the rules screen and in the course settings.")
         self.col.ran("assessment")
         ctx.close()
+
+    @staticmethod
+    def _data_key(q):
+        return [k for k, c in enumerate(getattr(q, "choices", None) or []) if c.get("correct")]
+
+    def _last_block(self, quiz):
+        """The questions that follow each other at the end (screens between them other than questions end a block)."""
+        ids = [x.id for x in self.course.slides]
+        qset = {q.id for q in quiz}
+        pos = sorted((ids.index(q.id), q) for q in quiz if q.id in ids)
+        if not pos:
+            return quiz
+        block = [pos[-1][1]]
+        for (a, qa), (b, _) in zip(reversed(pos[:-1]), reversed(pos[1:])):
+            if any(ids[k] not in qset for k in range(a + 1, b)):
+                break
+            block.insert(0, qa)
+        return block
 
     def is_first_question(self, sid, quiz):
         """The attempt starts on the first question; with a question bank, on any question the bank draws."""
@@ -872,6 +950,13 @@ class QuizMixin:
             n = nopt.get(sid, 0)
             rt = len(out["answers"]) < n_right
             pick = key[0] if rt and key else next((k for k in range(n) if k not in key), 0)
+            qd = self.course.by_id(sid)
+            if not key and qd and self._data_key(qd):   # no right / wrong feedback: the course data says which is right
+                right = self._data_key(qd)
+                wrong = [k for k in range(len(qd.choices)) if k not in right]
+                kk = right[0] if rt or not wrong else wrong[0]
+                j, _ = self._dom_index(page, qd, kk)
+                pick = j if j is not None else pick
             self.select_option(page, pick)
             fb, _ = self.submit_answer(page)
             out["answers"].append((sid, pick, fb))
@@ -989,7 +1074,7 @@ class QuizMixin:
           6. After the last attempt   (no more Retry; Retake / restart as the rules screen says)
           7. Number of attempts       (allowed by the course vs the rules screen)
         A row that cannot be run is reported as "Not tested" with the reason; no row is ever left out."""
-        graded = bool(results)
+        graded = bool(results) or bool(A.get("no_results_screen"))
         no_res = "there is no graded assessment with a results screen in this course (only the questions were tested)"
         r0 = None
         for i, pct in enumerate(SCORES):
@@ -998,6 +1083,9 @@ class QuizMixin:
             name = f"Score {pct}%"
             steps = (f"New learner session. Answer {k} of {asked} questions right and {asked - k} wrong "
                      "(right answers first, in the order the questions are asked), then open the results screen.")
+            if A.get("no_results_screen"):
+                steps = (f"New learner session. Answer {k} of {asked} questions ({quiz[0].label} to {quiz[-1].label}) right and "
+                         f"{asked - k} wrong, then read the score and status the course sends to the LMS (there is no results screen).")
             want = ("pass" if exp >= pm else "fail") if pm is not None else ("pass" if pct == 100 else "fail" if pct == 0 else None)
             expected = f"Score {exp}%" + (f" – {'Pass' if want == 'pass' else 'Fail'}" if want else "") + \
                        (f" (pass mark {pm}%)" if pm is not None else "")
@@ -1017,7 +1105,7 @@ class QuizMixin:
             self._judge(A, r, name, want, pm, quiz, expect_pct=exp, steps=steps)
             if pct == 0:
                 r0 = r
-        self._attempts_plan(A, quiz, run, r0, graded)
+        self._attempts_plan(A, quiz, run, r0, bool(results))
 
     def _attempts_plan(self, A, quiz, run, r, graded):
         rules = A["rules"]
@@ -1032,7 +1120,9 @@ class QuizMixin:
         rows = [f"Retry – attempt {t}" for t in range(2, target + 1)]
         capped = bool(n) and n > target   # more than 10 attempts allowed: the first 10 are tested
         stop = None
-        if not graded:
+        if not graded and A.get("no_results_screen"):
+            stop = "the course has no results screen, so there is no Retry or Retake to press"
+        elif not graded:
             stop = "there is no graded assessment with a results screen in this course"
         elif r is None or r.get("blocked") or r.get("end_sid") not in A["results_ids"]:
             stop = "the Score 0% attempt did not reach the results screen"
@@ -1192,6 +1282,55 @@ class QuizMixin:
     def _retake_course_said(instr):
         return bool(re.search(r"\b(retake|restart|redo|take)\b.{0,40}\b(course|module)\b", instr or "", re.I))
 
+    def _judge_lms(self, A, r, name, want, pass_mark, quiz, expect_pct, steps):
+        """No results screen: the attempt is judged from the score and status the course sends to the LMS."""
+        end = r.get("end_sid") or ""
+        lms = r.get("lms") or {}
+        status = (lms.get("success") or lms.get("status") or "").lower()
+        qids = {q.id for q in quiz}
+        done = end and end not in qids
+        expected = (f"LMS score {expect_pct}%" + ({"pass": ", status passed", "fail": ", status failed"}.get(want, "")) +
+                    (f" (pass mark {pass_mark}%)" if pass_mark is not None else ""))
+        lms_txt = (f"LMS: status {status or 'not sent'}, score {lms.get('score') or 'not sent'}" +
+                   (f"/{lms['score_max']}" if lms.get("score_max") else ""))
+        row = {"name": name, "steps": steps + f" ({len(r['answers'])} answers given)", "expected": expected,
+               "shot": r.get("shot", ""), "lms": lms}
+        if not done:
+            row.update(actual=f"The attempt stopped on {self.label(end) if end else 'the first question'}; {lms_txt}",
+                       result="Not tested")
+            A["scenarios"].append(row)
+            return
+        problems = []
+        try:
+            raw, mx = float(lms.get("score") or "nan"), float(lms.get("score_max") or 100)
+        except ValueError:
+            raw, mx = float("nan"), 100.0
+        if raw != raw:   # no score sent
+            row.update(actual=f"After the last question the course opened {self.label(end)}; {lms_txt}. "
+                              "The course sends no score, so the score cannot be checked.", result="Not scored")
+            A["scenarios"].append(row)
+            if not A.get("_unscored_said"):
+                A["_unscored_said"] = True
+                self.col.add("assessment", "warning", "The assessment is not scored: no results screen and no score sent to the LMS",
+                             slide_id=quiz[-1].id, slide_label=self.label(quiz[-1].id), screenshot=r.get("shot", ""), vw=1366,
+                             found_in="Assessment", detail=f"Scenario: {name}. {lms_txt}.",
+                             fix="If the assessment must be scored, add a results screen and report it to the LMS (Publish → LMS reporting).")
+            return
+        pct = round(100 * raw / mx) if mx > 0 else None
+        if pct is not None and abs(pct - expect_pct) > 1:
+            problems.append(f"LMS score is {lms['score']} of {lms.get('score_max') or 100} ({pct}%), expected {expect_pct}%")
+        if want == "pass" and status not in ("passed", "completed"):
+            problems.append(f"LMS status is “{status or 'not sent'}”, expected “passed”")
+        if want == "fail" and status == "passed":
+            problems.append(f"LMS status is “passed” although the score ({expect_pct}%) is below the pass mark")
+        row.update(actual=f"After the last question the course opened {self.label(end)}; {lms_txt}",
+                   result="Fail" if problems else "Pass")
+        A["scenarios"].append(row)
+        for p in problems:
+            self.col.add("assessment", "error", p, slide_id=quiz[-1].id, slide_label=self.label(quiz[-1].id),
+                         screenshot=r.get("shot", ""), vw=1366, detail=f"Scenario: {name}.", found_in="Assessment",
+                         fix="Check the quiz reporting settings (Publish → LMS) so the right score and status are sent.")
+
     def _judge(self, A, r, name, want, pass_mark, quiz, expect_pct=None, steps=None):
         """Compares one full attempt with what should happen: results screen reached, pass / fail as the pass
         mark says (want None: not judged), the score shown and the result sent to the LMS."""
@@ -1202,6 +1341,8 @@ class QuizMixin:
             A["scenarios"].append({"name": name, "steps": steps, "expected": f"Score {expect_pct}%",
                                    "actual": f"Not run to the end: {r['blocked']}.", "result": "Not tested", "shot": r.get("shot", "")})
             return
+        if A.get("no_results_screen"):
+            return self._judge_lms(A, r, name, want, pass_mark, quiz, expect_pct, steps)
         results_ids = A["results_ids"]
         end = r.get("end_sid") or ""
         reached = end in results_ids if results_ids else (end and end not in {q.id for q in quiz})

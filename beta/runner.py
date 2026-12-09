@@ -504,14 +504,17 @@ class Run:
                 row["notes"] = (row["notes"] + "; " if row["notes"] else "") + "Assessment screen: no Back/Next expected"
             elif s.id in crawler.quiz_ids and not after_stop:
                 kc = crawler.kc_nav.get(s.id) or {}
-                if kc.get("next_after") is False:
+                if kc.get("unanswered"):
+                    row["next"] = "Not tested (the tester could not answer the question; the next screen was opened directly)"
+                elif kc.get("next_after") is False:
                     row["next"] = "Fail – Next stays locked after the right answer"
-                row["notes"] = (row["notes"] + "; " if row["notes"] else "") + "Knowledge check: answered like a learner, then Continue / Next"
+                if not kc.get("unanswered"):
+                    row["notes"] = (row["notes"] + "; " if row["notes"] else "") + "Knowledge check: answered like a learner, then Continue / Next"
                 for k_ in ("swipe_next", "swipe_back"):
                     if str(row[k_]).startswith("Not tested"):
                         row[k_] = "Not tested (question screens are answered on the phone, not swiped)"
             vals = [row["next"], row["back"], row["menu"], row["clicks"], row["swipe_next"], row["swipe_back"]]
-            row["result"] = ("Not tested" if after_stop else "Fail" if any(str(x).startswith("Fail") for x in vals)
+            row["result"] = ("Not tested" if after_stop else "Partly tested" if str(row["next"]).startswith("Not tested (the tester") else "Fail" if any(str(x).startswith("Fail") for x in vals)
                              else "Pass")
             if crawler.blocked and crawler.blocked["sid"] == s.id:
                 row["result"] = "Fail – testing stopped here"

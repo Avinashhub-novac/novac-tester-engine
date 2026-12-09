@@ -382,6 +382,18 @@ OPTIONS_JS = r"""
     if (!g.label && o.label) g.label = o.label;
     g.disabled = g.disabled && o.disabled;
   }
+  // where the option is DRAWN: its accessibility box can sit beside the card (between two answers),
+  // so the drawn object of the same course id is also given, to click like a learner
+  for (const g of groups) {
+    for (const m of g.mids) {
+      const d = m && document.querySelector('[data-model-id="' + m + '"]:not([id^="acc-"])');
+      if (!d) continue;
+      const r = d.getBoundingClientRect();
+      if (r.width >= 8 && r.height >= 8 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight) {
+        g.vis = [r.x, r.y, r.width, r.height]; break;
+      }
+    }
+  }
   groups.sort((a, b) => (a.box[1] - b.box[1]) || (a.box[0] - b.box[0]));
   return groups;
 }
