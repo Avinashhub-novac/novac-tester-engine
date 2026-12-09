@@ -411,7 +411,7 @@ def _finish(out, state):
     xlsx = next(run_dir.glob("QC_Review_*.xlsx"))
     shutil.copy(xlsx, out / xlsx.name)
     s = res.get("summary") or {}
-    totals = {"errors": sum(v["errors"] for v in s.values()), "warnings": sum(v["warnings"] for v in s.values())}
+    totals = {"errors": sum(v.get("errors", 0) for v in s.values()), "warnings": sum(v.get("warnings", 0) for v in s.values())}
     bname, bver = release.browser()
     meta = {"format": "eqc360-pc-report/1", "name": state["name"], "kind": state["kind"], "options": state["options"],
             "sb_name": state.get("sb_name", ""), "release": release.RELEASE, "browser": f"{bname} {bver}",

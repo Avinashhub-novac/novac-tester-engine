@@ -39,7 +39,7 @@ def build(meta, results, base_url=""):
     ws.append(["Course title", results.get("course_title", "")])
     ws.append([])
     start = ws.max_row + 1
-    _rows = [[v["name"], v["status"].upper(), v["errors"], v["warnings"], v.get("skipped_reason", "")]
+    _rows = [[v["name"], v["status"].upper(), v.get("errors", 0), v.get("warnings", 0), v.get("skipped_reason", "")]
              for v in results["summary"].values()]
     ws.append(["Check", "Result", "Errors", "Warnings", "Note"])
     for c in ws[start]:

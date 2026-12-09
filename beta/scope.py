@@ -146,7 +146,7 @@ def apply(res, stage, kind="", selected=None):
     # STRICT SCOPE: what is outside the stage's scope (or the ticked checks) is not shown at all – no result, no table
     for c in list(summary):
         if c not in ok:
-            summary[c] = {"status": "n/a", "out_of_scope": True}
+            summary[c] = {**summary[c], "status": "n/a", "errors": 0, "warnings": 0, "out_of_scope": True}
     if res.get("checks_run"):
         res["checks_run"] = [c for c in res["checks_run"] if c in ok]
     if "navigation" not in ok:

@@ -863,8 +863,8 @@ def cmd_finalize(a):
     out.write_text(json.dumps(res, ensure_ascii=False))
     s = res["summary"]
     print(json.dumps({"results_file": str(out),
-                      "totals": {"errors": sum(v["errors"] for v in s.values()),
-                                 "warnings": sum(v["warnings"] for v in s.values())},
+                      "totals": {"errors": sum(v.get("errors", 0) for v in s.values()),
+                                 "warnings": sum(v.get("warnings", 0) for v in s.values())},
                       "summary": {k: v["status"] for k, v in s.items()},
                       "course_title": res.get("course_title", ""), "slide_count": res.get("slide_count", 0)},
                      indent=1))
