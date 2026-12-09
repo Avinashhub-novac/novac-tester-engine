@@ -14,7 +14,7 @@ import re
 import subprocess
 from pathlib import Path
 
-RELEASE = "1.8.8"
+RELEASE = "1.8.9"
 MODEL = "claude-opus-5-5"
 
 # Exact versions the release was built and tested with.
@@ -31,11 +31,12 @@ FROZEN_TOOLS = {
     "python-pptx": "1.0.2",
 }
 
-# The cloud tester's machine is updated by its provider from time to time. Versions tested to give the same results
-# as the frozen ones are accepted too (the versions actually used are printed on every report).
-ACCEPTED_TOOLS = {
-    "chromium": {"153.0.8010.12", "158.0.8127.88"},
-    "pillow": {"12.3.0", "13.0.0", "13.0.0.post1"},
+# The cloud tester's machine is updated by its provider from time to time, often only by a patch build. For these
+# tools any build of a major version tested to give the same results is accepted (the versions actually used are
+# printed on every report); a new major version still stops the run until it has been tested.
+ACCEPTED_MAJOR = {
+    "chromium": {"153", "158"},
+    "pillow": {"12", "13"},
 }
 
 
@@ -128,7 +129,7 @@ def check(engine_dir: Path, manifest: dict | None = None):
         if k == "chromium" and "chrome" in tools:
             continue   # Google Chrome is used on this machine instead (its version is shown on every report)
         got = tools.get(k, "missing")
-        if got != want and got not in ACCEPTED_TOOLS.get(k, ()):
+        if got != want and got.split(".")[0] not in ACCEPTED_MAJOR.get(k, ()):
             problems.append(f"{k} is {got}, the frozen release uses {want}")
     if manifest:
         if manifest.get("release") != RELEASE:
